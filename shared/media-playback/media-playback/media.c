@@ -192,13 +192,18 @@ static int mp_media_next_packet(mp_media_t *media)
 	return ret;
 }
 
-static inline bool mp_media_ready_to_start(mp_media_t *m)
+static inline bool mp_media_decouples_streams(const mp_media_t *m)
 {
-	if (m->has_audio && !m->a.eof && !m->a.frame_ready)
-		return false;
-	if (m->has_video && !m->v.eof && !m->v.frame_ready)
-		return false;
-	return true;
+	return m->has_audio && m->has_video && mp_media_uses_srt_nvdec(m, &m->v);
+}
+
+static inline bool mp_media_ready_to_start(const mp_media_t *m, bool decoupled)
+{
+	const bool audio_ready = m->a.eof || m->a.frame_ready;
+	const bool video_ready = m->v.eof || m->v.frame_ready;
+	if (decoupled)
+		return audio_ready || video_ready;
+	return (!m->has_audio || audio_ready) && (!m->has_video || video_ready);
 }
 
 static inline bool mp_decode_frame(struct mp_decode *d)
@@ -264,8 +269,9 @@ static bool mp_media_init_scaling(mp_media_t *m)
 bool mp_media_prepare_frames(mp_media_t *m)
 {
 	bool actively_seeking = m->seek_next_ts && m->pause;
+	const bool decoupled = mp_media_decouples_streams(m);
 
-	while (!mp_media_ready_to_start(m)) {
+	while (!mp_media_ready_to_start(m, decoupled)) {
 		if (!m->eof) {
 			int ret = mp_media_next_packet(m);
 			if (ret == AVERROR_EOF || ret == AVERROR_EXIT) {
@@ -287,9 +293,11 @@ bool mp_media_prepare_frames(mp_media_t *m)
 		 * threading issue) */
 		m->obsframe.data[0] = NULL;
 
-		if (m->has_video && !mp_decode_frame(&m->v))
+		const bool video_ok = !m->has_video || mp_decode_frame(&m->v);
+		if (!video_ok && !decoupled)
 			return false;
-		if (m->has_audio && !mp_decode_frame(&m->a))
+		const bool audio_ok = !m->has_audio || mp_decode_frame(&m->a);
+		if (!audio_ok && (!decoupled || !video_ok))
 			return false;
 	}
 
@@ -458,6 +466,8 @@ void mp_media_next_video(mp_media_t *m, bool preload)
 	frame->max_luminance = d->max_luminance;
 	frame->flip = flip;
 	frame->flags = m->is_linear_alpha ? OBS_SOURCE_FRAME_LINEAR_ALPHA : 0;
+	if (mp_media_decouples_streams(m) && d->hw_frame && d->hw_frame->format == AV_PIX_FMT_CUDA)
+		frame->flags |= OBS_SOURCE_FRAME_CONTINUE_CLOCK;
 	switch (f->color_trc) {
 	case AVCOL_TRC_BT709:
 	case AVCOL_TRC_GAMMA22:
@@ -491,9 +501,15 @@ void mp_media_next_video(mp_media_t *m, bool preload)
 			m->v_preload_cb(m->opaque, frame);
 		}
 	} else {
+		if (m->loop_reset_pending) {
+			frame->flags |= OBS_SOURCE_FRAME_RESET_TIMING;
+			m->loop_reset_pending = false;
+		}
 		m->v_cb(m->opaque, frame);
 	}
 }
+
+#define MAX_NEXT_NS_DELTA 3000000000LL
 
 static void mp_media_calc_next_ns(mp_media_t *m)
 {
@@ -504,12 +520,11 @@ static void mp_media_calc_next_ns(mp_media_t *m)
 		delta = 0;
 		m->seek_next_ts = false;
 	} else {
+		const bool decoupled = mp_media_decouples_streams(m);
 #ifdef _DEBUG
-		assert(delta >= 0);
+		assert(decoupled || delta >= 0);
 #endif
-		if (delta < 0)
-			delta = 0;
-		if (delta > 3000000000)
+		if (delta < (decoupled ? -MAX_NEXT_NS_DELTA : 0) || delta > MAX_NEXT_NS_DELTA)
 			delta = 0;
 	}
 
@@ -519,6 +534,7 @@ static void mp_media_calc_next_ns(mp_media_t *m)
 
 static void seek_to(mp_media_t *m, int64_t pos)
 {
+	m->loop_reset_pending = false;
 	AVStream *stream = m->fmt->streams[0];
 	int64_t seek_pos = pos;
 	int seek_flags;
@@ -633,7 +649,8 @@ bool mp_media_eof(mp_media_t *m)
 		}
 		pthread_mutex_unlock(&m->mutex);
 
-		mp_media_reset(m);
+		if (mp_media_reset(m))
+			m->loop_reset_pending = looping && m->is_local_file && !m->full_decode;
 	}
 
 	return eof;

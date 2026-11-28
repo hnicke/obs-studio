@@ -85,9 +85,14 @@ static int mp_open_codec(struct mp_decode *d, bool hw)
 	if (hw)
 		init_hw_decoder(d, c);
 
-	if (c->thread_count == 1 && c->codec_id != AV_CODEC_ID_PNG && c->codec_id != AV_CODEC_ID_TIFF &&
-	    c->codec_id != AV_CODEC_ID_JPEG2000 && c->codec_id != AV_CODEC_ID_MPEG4 && c->codec_id != AV_CODEC_ID_WEBP)
+	/* Frame threading buffers live video before NVDEC while audio advances. */
+	if (mp_media_uses_srt_nvdec(d->m, d)) {
+		c->thread_count = 1;
+	} else if (c->thread_count == 1 && c->codec_id != AV_CODEC_ID_PNG && c->codec_id != AV_CODEC_ID_TIFF &&
+		   c->codec_id != AV_CODEC_ID_JPEG2000 && c->codec_id != AV_CODEC_ID_MPEG4 &&
+		   c->codec_id != AV_CODEC_ID_WEBP) {
 		c->thread_count = 0;
+	}
 
 	ret = avcodec_open2(c, d->codec, NULL);
 	if (ret < 0)

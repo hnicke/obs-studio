@@ -32,6 +32,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
+#include <string.h>
 #include <util/threading.h>
 
 #ifdef _MSC_VER
@@ -91,6 +92,7 @@ struct mp_media {
 	bool preload_frame;
 	bool stopping;
 	bool looping;
+	bool loop_reset_pending;
 	bool active;
 	bool reset;
 	bool kill;
@@ -106,6 +108,18 @@ struct mp_media {
 };
 
 typedef struct mp_media mp_media_t;
+
+static inline bool mp_media_uses_srt_nvdec(const mp_media_t *m, const struct mp_decode *d)
+{
+#ifdef __linux__
+	return !m->is_local_file && !m->full_decode && d->hw && d->hw_format == AV_PIX_FMT_CUDA && m->path &&
+	       strncmp(m->path, "srt://", 6) == 0;
+#else
+	UNUSED_PARAMETER(m);
+	UNUSED_PARAMETER(d);
+	return false;
+#endif
+}
 
 extern bool mp_media_init(mp_media_t *media, const struct mp_media_info *info);
 extern void mp_media_free(mp_media_t *media);

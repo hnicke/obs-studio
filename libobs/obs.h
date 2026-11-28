@@ -266,6 +266,10 @@ struct obs_source_cea_708 {
 };
 
 #define OBS_SOURCE_FRAME_LINEAR_ALPHA (1 << 0)
+/** Drop buffered video and reset its timestamp when this frame arrives. */
+#define OBS_SOURCE_FRAME_RESET_TIMING (1 << 1)
+/** Advance buffered video time even while waiting for the next frame. */
+#define OBS_SOURCE_FRAME_CONTINUE_CLOCK (1 << 2)
 
 /**
  * Source asynchronous video output structure.  Used with

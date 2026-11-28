@@ -3508,6 +3508,12 @@ static inline struct obs_source_frame *cache_video(struct obs_source *source, co
 
 	pthread_mutex_lock(&source->async_mutex);
 
+	if (frame->flags & OBS_SOURCE_FRAME_RESET_TIMING) {
+		free_async_cache(source);
+		source->last_frame_ts = 0;
+	}
+	source->async_continue_clock = (frame->flags & OBS_SOURCE_FRAME_CONTINUE_CLOCK) != 0;
+
 	if (source->async_frames.num >= MAX_ASYNC_FRAMES) {
 		free_async_cache(source);
 		source->last_frame_ts = 0;
@@ -3568,6 +3574,7 @@ static void obs_source_output_video_internal(obs_source_t *source, const struct 
 	if (!frame) {
 		pthread_mutex_lock(&source->async_mutex);
 		source->async_active = false;
+		source->async_continue_clock = false;
 		source->last_frame_ts = 0;
 		free_async_cache(source);
 		pthread_mutex_unlock(&source->async_mutex);
@@ -4174,8 +4181,12 @@ static bool ready_async_frame(obs_source_t *source, uint64_t sys_time)
 
 static inline struct obs_source_frame *get_closest_frame(obs_source_t *source, uint64_t sys_time)
 {
-	if (!source->async_frames.num)
+	if (!source->async_frames.num) {
+		if (source->async_continue_clock && !source->async_unbuffered && source->last_frame_ts &&
+		    source->last_sys_timestamp && sys_time > source->last_sys_timestamp)
+			source->last_frame_ts += sys_time - source->last_sys_timestamp;
 		return NULL;
+	}
 
 	if (!source->last_frame_ts || ready_async_frame(source, sys_time)) {
 		struct obs_source_frame *frame = source->async_frames.array[0];
